@@ -1,7 +1,5 @@
 
-
 import time
-
 import pandas as pd
 import streamlit as st
 
@@ -9,9 +7,9 @@ from src.adaptive_engine import AdaptiveEngine
 from src.synthetic_scenarios import SyntheticScenarioGenerator
 
 
-# --------------------------------------------------
+# ==================================================
 # PAGE CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 st.set_page_config(
     page_title="DA-HDD Dashboard",
@@ -19,20 +17,18 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("DA-HDD")
-st.subheader(
-    "Universal Adaptive Concept Drift Detection Framework"
-)
+st.title("📊 DA-HDD")
+st.subheader("Universal Adaptive Concept Drift Detection Framework")
 
 st.caption(
-   "Live monitoring | Hybrid drift detection | "
-    "Automatic model adaptation"
+    "Live Monitoring | Hybrid Drift Detection | "
+    "Warning Signals | Automatic Model Adaptation"
 )
 
 
-# --------------------------------------------------
-# COMMON ENGINE
-# --------------------------------------------------
+# ==================================================
+# ENGINE INITIALIZATION
+# ==================================================
 
 def create_engine(training_records):
 
@@ -49,9 +45,9 @@ def create_engine(training_records):
     return engine
 
 
-# --------------------------------------------------
-# METRICS
-# --------------------------------------------------
+# ==================================================
+# CLASSIFICATION METRICS
+# ==================================================
 
 def calculate_classification_metrics(rows):
 
@@ -76,7 +72,7 @@ def calculate_classification_metrics(rows):
 
     f1 = (
         2 * precision * recall / (precision + recall)
-        if (precision + recall) else 0
+        if precision + recall else 0
     )
 
     fpr = fp / (fp + tn) if (fp + tn) else 0
@@ -86,19 +82,32 @@ def calculate_classification_metrics(rows):
         "precision": precision,
         "recall": recall,
         "f1_score": f1,
-        "false_positive_rate": fpr
+        "false_positive_rate": fpr,
+        "true_positive": tp,
+        "true_negative": tn,
+        "false_positive": fp,
+        "false_negative": fn
     }
 
 
-# --------------------------------------------------
-# RESULT SUMMARY
-# --------------------------------------------------
+# ==================================================
+# WARNING EPISODE MANAGEMENT
+# ==================================================
+
+def close_warning_episode(warnings, instance, phase):
+
+    if warnings and warnings[-1]["Status"] == "Active":
+
+        warnings[-1]["End Instance"] = instance
+        warnings[-1]["End Phase"] = phase
+        warnings[-1]["Status"] = "Closed"
+
 
 def build_report(rows, events, warnings, retraining_count):
 
     metrics = calculate_classification_metrics(rows)
 
-    confirmed = sum(
+    confirmed_drifts = sum(
         1 for event in events
         if event["Event"] == "confirmed_drift"
     )
@@ -108,30 +117,24 @@ def build_report(rows, events, warnings, retraining_count):
         if event["Event"] == "false_alarm"
     )
 
-    true_warnings = sum(
-        1 for item in warnings
-        if item["Type"] == "True Warning"
-    )
-
-    false_warnings = sum(
-        1 for item in warnings
-        if item["Type"] == "False Warning"
+    warning_signals = sum(
+        1 for row in rows
+        if row["Hybrid Status"] == "warning"
     )
 
     return {
         "metrics": metrics,
-        "detected_drifts": confirmed,
+        "detected_drifts": confirmed_drifts,
         "false_alarms": false_alarms,
         "retraining_count": retraining_count,
-        "true_warning_episodes": true_warnings,
-        "false_warning_episodes": false_warnings,
+        "total_warning_signals": warning_signals,
         "total_warning_episodes": len(warnings)
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # SYNTHETIC SIMULATION
-# --------------------------------------------------
+# ==================================================
 
 def run_simulation(scenario, delay):
 
@@ -216,10 +219,10 @@ def run_simulation(scenario, delay):
     rows = []
     events = []
     warnings = []
+    adaptations = []
 
     processed = 0
     retraining_count = 0
-    previous_status = "stable"
     warning_active = False
 
     total = sum(phase["count"] for phase in phases)
@@ -247,26 +250,55 @@ def run_simulation(scenario, delay):
             status = result["detection"]["hybrid"]
 
             processed += 1
+            instance = engine.instance_count
+
+            # WARNING DETECTION
 
             if status == "warning" and not warning_active:
 
                 warnings.append({
-                    "Instance": engine.instance_count,
-                    "Type": "Warning Episode"
+                    "Start Instance": instance,
+                    "Start Phase": phase["name"],
+                    "End Instance": None,
+                    "End Phase": None,
+                    "Status": "Active"
                 })
 
                 warning_active = True
 
-            if status == "stable":
+                events.append({
+                    "Instance": instance,
+                    "Phase": phase["name"],
+                    "Event": "Warning started"
+                })
+
+            if status == "stable" and warning_active:
+
+                close_warning_episode(
+                    warnings,
+                    instance,
+                    phase["name"]
+                )
+
                 warning_active = False
+
+                events.append({
+                    "Instance": instance,
+                    "Phase": phase["name"],
+                    "Event": "Warning ended"
+                })
+
+            # DRIFT DETECTION
 
             if status == "confirmed_drift":
 
                 events.append({
-                    "Instance": engine.instance_count,
+                    "Instance": instance,
                     "Phase": phase["name"],
                     "Event": "confirmed_drift"
                 })
+
+            # AUTOMATIC ADAPTATION
 
             adaptation = result.get("adaptation")
 
@@ -274,14 +306,27 @@ def run_simulation(scenario, delay):
 
                 retraining_count += 1
 
+                adaptation_record = {
+                    "Instance": instance,
+                    "Phase": phase["name"],
+                    "Records Used": adaptation.get("records_used", 0),
+                    "Retraining Count": adaptation.get(
+                        "retraining_count",
+                        retraining_count
+                    ),
+                    "Status": "Adapted Successfully"
+                }
+
+                adaptations.append(adaptation_record)
+
                 events.append({
-                    "Instance": engine.instance_count,
+                    "Instance": instance,
                     "Phase": phase["name"],
                     "Event": "Model retrained"
                 })
 
             rows.append({
-                "Instance": engine.instance_count,
+                "Instance": instance,
                 "Phase": phase["name"],
                 "Amount": features[0],
                 "Transaction Type": features[1],
@@ -290,8 +335,6 @@ def run_simulation(scenario, delay):
                 "Error": error,
                 "Hybrid Status": status
             })
-
-            previous_status = status
 
             if processed % 10 == 0 or processed == total:
 
@@ -305,14 +348,24 @@ def run_simulation(scenario, delay):
             if delay > 0:
                 time.sleep(delay)
 
+    if warning_active:
+        close_warning_episode(
+            warnings,
+            engine.instance_count,
+            "Simulation completed"
+        )
+
     progress.empty()
     status_box.success("Synthetic simulation completed.")
 
     return {
         "source": "Synthetic",
+        "scenario": scenario,
+        "training_records": len(training),
         "rows": rows,
         "events": events,
         "warnings": warnings,
+        "adaptations": adaptations,
         "report": build_report(
             rows,
             events,
@@ -322,9 +375,9 @@ def run_simulation(scenario, delay):
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # CSV ANALYSIS
-# --------------------------------------------------
+# ==================================================
 
 def run_csv_analysis(dataframe, delay):
 
@@ -395,6 +448,11 @@ def run_csv_analysis(dataframe, delay):
             "transaction_type must contain online or offline."
         )
 
+    if (dataframe["amount"] < 0).any():
+        raise ValueError(
+            "Amount cannot contain negative values."
+        )
+
     dataframe = dataframe.reset_index(drop=True)
 
     split_index = int(len(dataframe) * 0.20)
@@ -426,6 +484,7 @@ def run_csv_analysis(dataframe, delay):
     rows = []
     events = []
     warnings = []
+    adaptations = []
 
     retraining_count = 0
     warning_active = False
@@ -435,7 +494,7 @@ def run_csv_analysis(dataframe, delay):
 
     total = len(stream_df)
 
-    for index, row in stream_df.iterrows():
+    for _, row in stream_df.iterrows():
 
         features = [
             float(row["amount"]),
@@ -450,25 +509,55 @@ def run_csv_analysis(dataframe, delay):
         error = result["error"]
         status = result["detection"]["hybrid"]
 
+        instance = engine.instance_count
+
+        # WARNING DETECTION
+
         if status == "warning" and not warning_active:
 
             warnings.append({
-                "Instance": engine.instance_count,
-                "Type": "Warning Episode"
+                "Start Instance": instance,
+                "Start Phase": "CSV Stream",
+                "End Instance": None,
+                "End Phase": None,
+                "Status": "Active"
             })
 
             warning_active = True
 
-        if status == "stable":
+            events.append({
+                "Instance": instance,
+                "Phase": "CSV Stream",
+                "Event": "Warning started"
+            })
+
+        if status == "stable" and warning_active:
+
+            close_warning_episode(
+                warnings,
+                instance,
+                "CSV Stream"
+            )
+
             warning_active = False
+
+            events.append({
+                "Instance": instance,
+                "Phase": "CSV Stream",
+                "Event": "Warning ended"
+            })
+
+        # DRIFT DETECTION
 
         if status == "confirmed_drift":
 
             events.append({
-                "Instance": engine.instance_count,
+                "Instance": instance,
                 "Phase": "CSV Stream",
                 "Event": "confirmed_drift"
             })
+
+        # AUTOMATIC ADAPTATION
 
         adaptation = result.get("adaptation")
 
@@ -476,14 +565,25 @@ def run_csv_analysis(dataframe, delay):
 
             retraining_count += 1
 
+            adaptations.append({
+                "Instance": instance,
+                "Phase": "CSV Stream",
+                "Records Used": adaptation.get("records_used", 0),
+                "Retraining Count": adaptation.get(
+                    "retraining_count",
+                    retraining_count
+                ),
+                "Status": "Adapted Successfully"
+            })
+
             events.append({
-                "Instance": engine.instance_count,
+                "Instance": instance,
                 "Phase": "CSV Stream",
                 "Event": "Model retrained"
             })
 
         rows.append({
-            "Instance": engine.instance_count,
+            "Instance": instance,
             "Phase": "CSV Stream",
             "Transaction ID": row["transaction_id"],
             "Amount": features[0],
@@ -507,14 +607,23 @@ def run_csv_analysis(dataframe, delay):
         if delay > 0:
             time.sleep(delay)
 
+    if warning_active:
+        close_warning_episode(
+            warnings,
+            engine.instance_count,
+            "CSV analysis completed"
+        )
+
     progress.empty()
     status_box.success("CSV analysis completed.")
 
     return {
         "source": "CSV",
+        "training_records": len(training_records),
         "rows": rows,
         "events": events,
         "warnings": warnings,
+        "adaptations": adaptations,
         "report": build_report(
             rows,
             events,
@@ -524,11 +633,11 @@ def run_csv_analysis(dataframe, delay):
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # SIDEBAR CONTROL CENTER
-# --------------------------------------------------
+# ==================================================
 
-st.sidebar.title("Control Center")
+st.sidebar.title("🎛️ Control Center")
 
 source = st.sidebar.radio(
     "Select Data Source",
@@ -572,15 +681,23 @@ else:
     )
 
 start = st.sidebar.button(
-    "Start Processing",
+    "▶ Start Processing",
     type="primary",
     use_container_width=True
 )
 
+if st.sidebar.button(
+    "Reset Dashboard",
+    use_container_width=True
+):
 
-# --------------------------------------------------
-# PROCESS DATA
-# --------------------------------------------------
+    st.session_state.pop("dashboard_result", None)
+    st.rerun()
+
+
+# ==================================================
+# RUN PROCESSING
+# ==================================================
 
 if start:
 
@@ -598,9 +715,7 @@ if start:
             else:
 
                 if uploaded_file is None:
-                    st.error(
-                        "Please upload a CSV file first."
-                    )
+                    st.error("Please upload a CSV file first.")
                     st.stop()
 
                 dataframe = pd.read_csv(uploaded_file)
@@ -617,9 +732,9 @@ if start:
         st.error(f"Processing failed: {error}")
 
 
-# --------------------------------------------------
-# DISPLAY RESULTS
-# --------------------------------------------------
+# ==================================================
+# DISPLAY DASHBOARD
+# ==================================================
 
 result = st.session_state.get("dashboard_result")
 
@@ -635,9 +750,14 @@ else:
     report = result["report"]
     metrics = report["metrics"]
 
+    rows_df = pd.DataFrame(result["rows"])
+    events_df = pd.DataFrame(result["events"])
+    warnings_df = pd.DataFrame(result["warnings"])
+    adaptations_df = pd.DataFrame(result["adaptations"])
+
     st.divider()
 
-    st.header("Performance Overview")
+    st.header("1. Performance Overview")
 
     col1, col2, col3, col4, col5 = st.columns(5)
 
@@ -652,8 +772,8 @@ else:
     )
 
     col3.metric(
-        "False Alarms",
-        report["false_alarms"]
+        "Warning Episodes",
+        report["total_warning_episodes"]
     )
 
     col4.metric(
@@ -662,13 +782,22 @@ else:
     )
 
     col5.metric(
-        "Total Records",
+        "Processed Records",
         len(result["rows"])
     )
 
-    st.subheader("Classification Metrics")
+    st.caption(
+        f"Data Source: {result['source']} | "
+        f"Initial Training Records: {result['training_records']}"
+    )
 
-    col1, col2, col3, col4 = st.columns(4)
+    # --------------------------------------------------
+    # CLASSIFICATION METRICS
+    # --------------------------------------------------
+
+    st.header("2. Classification Metrics")
+
+    col1, col2, col3, col4, col5 = st.columns(5)
 
     col1.metric(
         "Precision",
@@ -690,50 +819,292 @@ else:
         f"{metrics.get('false_positive_rate', 0):.3f}"
     )
 
-    st.subheader("Warning Analysis")
+    col5.metric(
+        "False Alarms",
+        report["false_alarms"]
+    )
+
+    # --------------------------------------------------
+    # WARNING ANALYSIS
+    # --------------------------------------------------
+
+    st.header("3. Warning Analysis")
 
     col1, col2, col3 = st.columns(3)
 
     col1.metric(
-        "True Warning Episodes",
-        report["true_warning_episodes"]
+        "Total Warning Signals",
+        report["total_warning_signals"]
     )
 
     col2.metric(
-        "False Warning Episodes",
-        report["false_warning_episodes"]
-    )
-
-    col3.metric(
-        "Total Warning Episodes",
+        "Warning Episodes",
         report["total_warning_episodes"]
     )
 
-    st.subheader("Drift and Adaptation Events")
+    active_warnings = (
+        int((warnings_df["Status"] == "Active").sum())
+        if not warnings_df.empty else 0
+    )
 
-    if result["events"]:
+    col3.metric(
+        "Active Warning Episodes",
+        active_warnings
+    )
+
+    st.caption(
+        "A Warning Signal is a processed record classified as "
+        "'warning'. A Warning Episode is a continuous warning period."
+    )
+
+    if not warnings_df.empty:
+
+        st.subheader("Warning Episode Details")
 
         st.dataframe(
-            pd.DataFrame(result["events"]),
-            use_container_width=True
+            warnings_df,
+            use_container_width=True,
+            hide_index=True
         )
 
     else:
 
-        st.info("No confirmed drift or adaptation events.")
+        st.info("No warning episodes were recorded.")
 
-    st.subheader("Transaction Processing Results")
+    # --------------------------------------------------
+    # DRIFT DETECTION DETAILS
+    # --------------------------------------------------
 
-    results_df = pd.DataFrame(result["rows"])
+    st.header("4. Drift Detection Details")
+
+    status_counts = (
+        rows_df["Hybrid Status"]
+        .value_counts()
+        .reindex(
+            ["stable", "warning", "confirmed_drift"],
+            fill_value=0
+        )
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Stable Records", int(status_counts["stable"]))
+
+    col2.metric("Warning Records", int(status_counts["warning"]))
+
+    col3.metric(
+        "Confirmed Drift Records",
+        int(status_counts["confirmed_drift"])
+    )
+
+    st.subheader("Hybrid Detector Status Distribution")
+
+    status_chart = pd.DataFrame({
+        "Hybrid Status": status_counts.index,
+        "Records": status_counts.values
+    })
+
+    st.bar_chart(
+        status_chart.set_index("Hybrid Status")
+    )
+
+    st.subheader("Drift Event Log")
+
+    drift_events = [
+        event for event in result["events"]
+        if event["Event"] in [
+            "confirmed_drift",
+            "false_alarm"
+        ]
+    ]
+
+    if drift_events:
+
+        st.dataframe(
+            pd.DataFrame(drift_events),
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("No confirmed drift events were recorded.")
+
+    # --------------------------------------------------
+    # AUTOMATIC ADAPTATION
+    # --------------------------------------------------
+
+    st.header("5. Automatic Adaptation")
+
+    st.metric(
+        "Successful Adaptation Events",
+        len(result["adaptations"])
+    )
+
+    if not adaptations_df.empty:
+
+        st.success(
+            "Automatic adaptation events were recorded."
+        )
+
+        st.dataframe(
+            adaptations_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info(
+            "No automatic adaptation was triggered "
+            "during this run."
+        )
+
+    # --------------------------------------------------
+    # RETRAINING RESULTS
+    # --------------------------------------------------
+
+    st.header("6. Retraining Results")
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "Total Retraining Events",
+        report["retraining_count"]
+    )
+
+    col2.metric(
+        "Adaptation Records",
+        len(result["adaptations"])
+    )
+
+    if not adaptations_df.empty:
+
+        st.dataframe(
+            adaptations_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("No retraining events available.")
+
+    # --------------------------------------------------
+    # CONFUSION MATRIX
+    # --------------------------------------------------
+
+    st.header("7. Confusion Matrix")
+
+    if metrics:
+
+        matrix = pd.DataFrame(
+            [
+                [
+                    metrics["true_negative"],
+                    metrics["false_positive"]
+                ],
+                [
+                    metrics["false_negative"],
+                    metrics["true_positive"]
+                ]
+            ],
+            index=["Actual Non-Fraud", "Actual Fraud"],
+            columns=["Predicted Non-Fraud", "Predicted Fraud"]
+        )
+
+        st.dataframe(
+            matrix,
+            use_container_width=True
+        )
+
+    # --------------------------------------------------
+    # COMPLETE EVENT LOG
+    # --------------------------------------------------
+
+    st.header("8. Complete System Event Log")
+
+    if not events_df.empty:
+
+        st.dataframe(
+            events_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("No system events recorded.")
+
+    # --------------------------------------------------
+    # TRANSACTION RESULTS
+    # --------------------------------------------------
+
+    st.header("9. Transaction Processing Results")
+
+    st.caption(
+        f"Showing first 100 of {len(rows_df)} processed records."
+    )
 
     st.dataframe(
-        results_df.head(100),
-        use_container_width=True
+        rows_df.head(100),
+        use_container_width=True,
+        hide_index=True
     )
 
-    st.download_button(
-        "Download Results CSV",
-        data=results_df.to_csv(index=False).encode("utf-8"),
-        file_name="DA_HDD_results.csv",
-        mime="text/csv"
+    # --------------------------------------------------
+    # DOWNLOAD RESULTS
+    # --------------------------------------------------
+
+    st.header("10. Download Reports")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+
+        st.download_button(
+            "Download Transaction Results",
+            data=rows_df.to_csv(index=False).encode("utf-8"),
+            file_name="DA_HDD_results.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    with col2:
+
+        st.download_button(
+            "Download Event Log",
+            data=events_df.to_csv(index=False).encode("utf-8"),
+            file_name="DA_HDD_events.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    with col3:
+
+        st.download_button(
+            "Download Warning Report",
+            data=warnings_df.to_csv(index=False).encode("utf-8"),
+            file_name="DA_HDD_warnings.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    st.divider()
+
+    st.caption(
+        "DA-HDD | Adaptive Concept Drift Detection Framework | "
+        "Prototype Dashboard"
     )
+st.divider()
+
+st.markdown(
+    """
+    <div style="text-align:center;">
+        <h4>DA-HDD</h4>
+        <p>Created & Developed by <b>Muskaan Mishra</b></p>
+        <p>Adaptive Concept Drift Detection Framework</p>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
