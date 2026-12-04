@@ -1,0 +1,4 @@
+transaction_id,amount,transaction_type,is_fraud
+1,500,online,0
+2,1200,offline,0
+3,8500,online,1
