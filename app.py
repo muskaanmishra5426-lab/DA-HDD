@@ -1107,4 +1107,6 @@ st.markdown(
     </div>
     """,
     unsafe_allow_html=True
-)
+)result = st.session_state.get("dashboard_result")
+
+if result is None:
