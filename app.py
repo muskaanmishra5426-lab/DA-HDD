@@ -738,13 +738,20 @@ if start:
 
 result = st.session_state.get("dashboard_result")
 
+# Clear old dashboard results from previous versions
+if result is not None and (
+    "adaptations" not in result
+    or "training_records" not in result
+):
+    st.session_state.pop("dashboard_result", None)
+    result = None
+
 if result is None:
 
     st.info(
         "Choose a data source from Control Center "
         "and click Start Processing."
     )
-
 else:
 
     report = result["report"]
@@ -1107,6 +1114,4 @@ st.markdown(
     </div>
     """,
     unsafe_allow_html=True
-)result = st.session_state.get("dashboard_result")
-
-if result is None:
+)
